@@ -174,6 +174,28 @@
     text-align:center; font-family:'Roboto Mono',monospace; font-weight:700; font-size:20px;
     letter-spacing:4px; direction:ltr;
   }
+  .manual-reading-input.ocr-warn{
+    border-color:var(--danger); background:#FBEDEB;
+  }
+  .ocr-warn-note{
+    display:none; font-size:12.5px; color:var(--danger); font-weight:700;
+    margin:-2px 0 10px; padding:0 2px; text-align:center;
+  }
+  .ocr-warn-note.show{display:block;}
+  .consumption-badge{
+    display:none; justify-content:space-between; align-items:center; gap:10px;
+    background:var(--aqua-pale); border:1.5px solid var(--aqua); border-radius:14px;
+    padding:12px 14px; margin:4px 0 14px;
+  }
+  .consumption-badge.negative{background:#FBEDEB; border-color:var(--danger);}
+  .consumption-icon{font-size:22px;}
+  .consumption-label{font-size:11px; color:var(--ink-soft); font-weight:700;}
+  .consumption-value{
+    font-family:'Roboto Mono',monospace; font-weight:800; font-size:22px;
+    color:var(--ink-teal); direction:ltr;
+  }
+  .consumption-badge.negative .consumption-value{color:var(--danger);}
+  .consumption-meta{font-size:11px; color:var(--ink-soft);}
 
   .plot-row{display:flex; gap:8px;}
   .plot-row select{flex:1;}
@@ -191,6 +213,7 @@
   }
   .meter-type-btn.active[data-type="electricity"]{ background:#FFF3DC; border-color:var(--brass); color:var(--brass-dark); }
   .meter-type-btn.active[data-type="gas"]{ background:#F3E9F7; border-color:#8E4FA6; color:#8E4FA6; }
+  .elec-subtype-row{display:flex; gap:6px; margin-top:8px;}
   .icon-btn{
     width:46px; height:46px; border-radius:10px; border:1.5px solid var(--aqua);
     background:var(--aqua-pale); color:var(--aqua); font-size:20px; font-weight:700;
@@ -409,14 +432,31 @@
             غاز
           </button>
         </div>
+        <div class="elec-subtype-row" id="elecSubtypeRow" style="display:none;">
+          <button type="button" class="chip active" data-subtype="electricity">⚡ عادي (ميكانيكي)</button>
+          <button type="button" class="chip" data-subtype="electricity_smart">🔋 ذكي (Smart)</button>
+        </div>
 
         <label class="field-label">القراءة (يمكن التعديل يدويًا)</label>
         <input type="text" inputmode="numeric" id="manualReading" class="manual-reading-input" placeholder="00000000">
+        <div class="ocr-warn-note" id="ocrWarnNote"></div>
+
 
         <label class="field-label">رقم القطعة / العقار / المشترك</label>
         <div class="plot-row">
           <select id="plotSelect"><option value="">اختر رقم القطعة</option></select>
           <button class="icon-btn" id="addPlotQuickBtn" title="إضافة قطعة جديدة">+</button>
+        </div>
+
+        <div id="consumptionWrap" class="consumption-badge" style="display:none;">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <div class="consumption-icon">📊</div>
+            <div>
+              <div class="consumption-label">الاستهلاك منذ آخر قراءة</div>
+              <div class="consumption-value" id="consumptionValue">0</div>
+            </div>
+          </div>
+          <div class="consumption-meta" id="consumptionMeta"></div>
         </div>
 
         <button class="btn btn-primary" id="saveBtn" disabled>
@@ -446,6 +486,10 @@
       <div class="search-bar">
         <input type="text" id="searchInput" placeholder="ابحث برقم القطعة...">
       </div>
+      <button class="btn btn-ghost" id="exportExcelBtn" style="border-color:var(--aqua); color:var(--aqua); margin-bottom:14px;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 21h16"/></svg>
+        تصدير إلى Excel
+      </button>
       <div id="recordsList"></div>
     </section>
 
@@ -459,6 +503,14 @@
           تطبيق <strong style="color:var(--ink-teal);">عدادي (Meter Reader)</strong><br>
           من إنتاج مسار — Massar Digital Technology &amp; Business Solutions
         </p>
+      </div>
+
+      <div class="card">
+        <label class="field-label" style="margin-top:0;">تذكير القراءة الشهري</label>
+        <p style="font-size:12px; color:var(--ink-soft); margin:0 0 10px;" id="reminderStatus">
+          فعّل التذكير عشان تستلم إشعار لو فات شهر من غير قراءة جديدة (وقت ما تفتح التطبيق).
+        </p>
+        <button class="btn btn-primary" id="reminderToggleBtn">تفعيل التذكير الشهري</button>
       </div>
 
       <div class="card">
@@ -581,6 +633,7 @@
 <div class="toast" id="toast"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.0.4/dist/tesseract.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script>
 (function(){
   "use strict";
@@ -661,6 +714,7 @@
   let ocrSpaceKey = "";
   let rawImageEl = null; // full-resolution Image for cropping/OCR
   let cropRect = { x:0.08, y:0.42, w:0.84, h:0.13 }; // fractions of displayed image
+  let lastOcrAgreement = null; // true/false/null - do the cloud & local OCR engines agree on the last reading?
 
   /* ===================== Elements ===================== */
   const captureZone = document.getElementById("captureZone");
@@ -674,9 +728,15 @@
   const odoWrap = document.getElementById("odoWrap");
   const odometer = document.getElementById("odometer");
   const manualReading = document.getElementById("manualReading");
+  const ocrWarnNote = document.getElementById("ocrWarnNote");
   const plotSelect = document.getElementById("plotSelect");
   const meterTypeRow = document.getElementById("meterTypeRow");
   const meterTypeBtns = document.querySelectorAll(".meter-type-btn");
+  const elecSubtypeRow = document.getElementById("elecSubtypeRow");
+  const elecSubtypeBtns = document.querySelectorAll(".elec-subtype-row .chip");
+  const consumptionWrap = document.getElementById("consumptionWrap");
+  const consumptionValue = document.getElementById("consumptionValue");
+  const consumptionMeta = document.getElementById("consumptionMeta");
   const addPlotQuickBtn = document.getElementById("addPlotQuickBtn");
   const saveBtn = document.getElementById("saveBtn");
   const sendWhatsappBtn = document.getElementById("sendWhatsappBtn");
@@ -693,11 +753,14 @@
 
   const searchInput = document.getElementById("searchInput");
   const recordsList = document.getElementById("recordsList");
+  const exportExcelBtn = document.getElementById("exportExcelBtn");
   const filterChips = document.querySelectorAll("#filterChips .chip");
   let activeTypeFilter = "all";
 
   const defaultPhoneInput = document.getElementById("defaultPhone");
   const savePhoneBtn = document.getElementById("savePhoneBtn");
+  const reminderToggleBtn = document.getElementById("reminderToggleBtn");
+  const reminderStatus = document.getElementById("reminderStatus");
   const ocrSpaceKeyInput = document.getElementById("ocrSpaceKey");
   const saveOcrKeyBtn = document.getElementById("saveOcrKeyBtn");
   const toggleKeyVisBtn = document.getElementById("toggleKeyVisBtn");
@@ -727,13 +790,20 @@
 
   /* ===================== Helpers ===================== */
   const METER_TYPES = {
-    water:       { label: "مياه",    emoji: "💧" },
-    electricity: { label: "كهرباء",  emoji: "⚡" },
-    gas:         { label: "غاز",     emoji: "🔥" }
+    water:             { label: "مياه",           emoji: "💧", digits: 8, decimals: 3 },
+    electricity:       { label: "كهرباء (عادي)",   emoji: "⚡", digits: 5, decimals: 0 },
+    electricity_smart: { label: "كهرباء (ذكي)",    emoji: "🔋", digits: 6, decimals: 0 },
+    gas:               { label: "غاز",             emoji: "🔥", digits: 8, decimals: 3 }
   };
 
   function meterTypeLabel(type){
     return (METER_TYPES[type] || METER_TYPES.water).label;
+  }
+  function meterDigits(type){
+    return (METER_TYPES[type] || METER_TYPES.water).digits || 8;
+  }
+  function isElectricityType(type){
+    return type === "electricity" || type === "electricity_smart";
   }
 
   function showToast(msg){
@@ -749,16 +819,19 @@
   }
 
   function renderOdometer(value){
-    const str = (value || "").toString().padStart(8, " ");
+    const cfg = METER_TYPES[currentMeterType] || METER_TYPES.water;
+    const digits = cfg.digits || 8;
+    const str = (value || "").toString().slice(0, digits).padStart(digits, " ");
     odometer.innerHTML = "";
     const chars = str.split("");
+    const decimals = cfg.decimals || 0;
     chars.forEach((ch, i)=>{
       const div = document.createElement("div");
       let modifier = "";
-      if(currentMeterType === "electricity"){
+      if(isElectricityType(currentMeterType)){
         modifier = " blue"; // electricity: whole reading in one uniform color
-      } else if((chars.length - i) <= 3){
-        modifier = " red"; // water/gas: last 3 digits = decimals/liters convention
+      } else if(decimals > 0 && (chars.length - i) <= decimals){
+        modifier = " red"; // water/gas: last N digits = decimals/liters convention
       }
       div.className = "odo-digit" + (ch === " " ? " empty" : "") + modifier;
       div.textContent = ch === " " ? "0" : ch;
@@ -854,10 +927,11 @@
       hist[v]++;
     }
 
-    // Otsu threshold
+    // Global Otsu threshold - used as a floor below so a flat, evenly-lit
+    // crop (the common case) doesn't get noisy from too aggressive a local cut.
     let sum = 0;
     for(let t=0; t<256; t++) sum += t*hist[t];
-    let sumB=0, wB=0, wF=0, maxVar=0, threshold=127;
+    let sumB=0, wB=0, wF=0, maxVar=0, otsuT=127;
     for(let t=0; t<256; t++){
       wB += hist[t];
       if(wB === 0) continue;
@@ -866,11 +940,22 @@
       sumB += t*hist[t];
       const mB = sumB/wB, mF = (sum-sumB)/wF;
       const between = wB*wF*(mB-mF)*(mB-mF);
-      if(between > maxVar){ maxVar = between; threshold = t; }
+      if(between > maxVar){ maxVar = between; otsuT = t; }
     }
 
+    // Adaptive local threshold (Bradley's method): compare each pixel to the
+    // mean of a large surrounding window instead of a single global cut.
+    // Meter faces are often lit unevenly (glare on one side, shadow on the
+    // other, or a curved glass cover) - a global threshold clips digits in
+    // the darker/brighter half of the strip, while a local mean adapts
+    // region by region and keeps every digit legible.
+    const radius = Math.max(6, Math.round(Math.min(w, h) * 0.22));
+    const localMean = boxBlur(sharpened, w, h, radius);
+    const C = 8; // pixel must clear its local neighborhood mean by this much to count as "ink"
+
     for(let i=0, p=0; i<data.length; i+=4, p++){
-      const v = sharpened[p] > threshold ? 255 : 0;
+      const localCut = Math.max(otsuT * 0.6, localMean[p] - C);
+      const v = sharpened[p] > localCut ? 255 : 0;
       data[i] = data[i+1] = data[i+2] = v;
     }
     ctx.putImageData(imgData, 0, 0);
@@ -918,15 +1003,28 @@
     return c2;
   }
 
-  async function tesseractPass(canvas){
-    const dataUrl = canvas.toDataURL("image/png");
+  async function tesseractRecognize(dataUrl, psm){
     const result = await Tesseract.recognize(dataUrl, "eng", {
       tessedit_char_whitelist: "0123456789",
-      tessedit_pageseg_mode: "7" // single text line, fits a digit strip
+      tessedit_pageseg_mode: psm
     });
     const text = (result.data.text || "").replace(/[^0-9]/g, "").slice(0, 8);
     const confidence = result.data.confidence || 0;
     return { text, confidence };
+  }
+
+  // Tries two page-segmentation modes and keeps whichever reads more
+  // confidently. PSM 7 (single text line) suits most digit strips, but
+  // PSM 8 (single word) sometimes wins when the crop is tight around one
+  // cluster of digits with almost no surrounding whitespace/margin.
+  async function tesseractPass(canvas){
+    const dataUrl = canvas.toDataURL("image/png");
+    const line = await tesseractRecognize(dataUrl, "7");
+    if(line.text && line.confidence >= 65) return line;
+    const word = await tesseractRecognize(dataUrl, "8");
+    if(!line.text && !word.text) return line;
+    if(line.text && word.text) return line.confidence >= word.confidence ? line : word;
+    return line.text ? line : word;
   }
 
   // Runs OCR on both normal (black-on-white) and inverted polarity,
@@ -959,14 +1057,26 @@
     return "";
   }
 
+  // Runs the cloud engine (if configured) and the local engine together
+  // instead of only falling back to local when cloud fails. Cross-checking
+  // both catches misreads a single engine would confidently get wrong -
+  // if they disagree, we still return the (generally stronger) cloud
+  // reading but flag it so the person double-checks before saving.
   async function runOCR(rawCanvas, binarizedCanvas){
+    lastOcrAgreement = null;
+    const localPromise = runTesseractDual(binarizedCanvas);
+    let cloudReading = "";
     if(ocrSpaceKey){
-      try{
-        const aiReading = await runOcrSpace(rawCanvas, ocrSpaceKey);
-        if(aiReading) return aiReading;
-      } catch(err){ /* fall back to local OCR below */ }
+      try{ cloudReading = await runOcrSpace(rawCanvas, ocrSpaceKey); }
+      catch(err){ /* fall back to local OCR below */ }
     }
-    return runTesseractDual(binarizedCanvas);
+    const localReading = await localPromise;
+
+    if(cloudReading && localReading){
+      lastOcrAgreement = (cloudReading === localReading);
+      return cloudReading;
+    }
+    return cloudReading || localReading;
   }
 
   /* ===================== Tabs ===================== */
@@ -998,7 +1108,61 @@
     odoWrap.style.display = "none";
     manualReading.value = "";
     fileInput.value = "";
+    clearOcrWarning();
+    hideConsumption();
     updateActionButtons();
+  }
+
+  function clearOcrWarning(){
+    manualReading.classList.remove("ocr-warn");
+    ocrWarnNote.classList.remove("show");
+    ocrWarnNote.textContent = "";
+  }
+
+  function showOcrWarning(msg){
+    manualReading.classList.add("ocr-warn");
+    ocrWarnNote.textContent = msg;
+    ocrWarnNote.classList.add("show");
+  }
+
+  // Sanity-check + consumption display against the last saved reading for
+  // the same plot/meter: usage counters only go up (barring a meter
+  // replacement), so a new reading that's lower - or wildly higher - than
+  // the last one is very often a misread digit rather than real usage.
+  // Both checks share one DB lookup since they need the same previous record.
+  async function refreshConsumption(plotNumber, meterType, readingStr){
+    if(!plotNumber || !readingStr){ hideConsumption(); return; }
+    try{
+      const all = await getAllReadings();
+      const prev = all.find(r => r.plotNumber === plotNumber && r.meterType === meterType);
+      if(!prev || !prev.reading){ hideConsumption(); return; }
+      const newVal = parseInt(readingStr, 10);
+      const oldVal = parseInt(prev.reading, 10);
+      if(isNaN(newVal) || isNaN(oldVal)){ hideConsumption(); return; }
+
+      if(String(readingStr).length !== String(prev.reading).length){
+        showOcrWarning(`عدد الخانات مختلف عن آخر قراءة (${prev.reading}) - راجع الرقم`);
+      } else if(newVal < oldVal){
+        showOcrWarning(`القراءة أقل من آخر قراءة محفوظة (${prev.reading}) - راجع الرقم`);
+      } else if(newVal - oldVal > oldVal * 0.5 && oldVal > 0){
+        showOcrWarning(`القفزة كبيرة جدًا عن آخر قراءة (${prev.reading}) - تأكد من الاستخراج`);
+      }
+
+      showConsumption(newVal - oldVal, prev.timestamp);
+    } catch(err){ hideConsumption(); /* non-critical - skip silently */ }
+  }
+
+  function showConsumption(usage, prevTimestamp){
+    const days = Math.max(1, Math.round((Date.now() - prevTimestamp) / 86400000));
+    const sign = usage < 0 ? "" : "+";
+    consumptionValue.textContent = `${sign}${usage}`;
+    consumptionMeta.textContent = `منذ ${days} يوم`;
+    consumptionWrap.classList.toggle("negative", usage < 0);
+    consumptionWrap.style.display = "flex";
+  }
+
+  function hideConsumption(){
+    consumptionWrap.style.display = "none";
   }
 
   fileInput.addEventListener("change", async (e)=>{
@@ -1027,6 +1191,7 @@
     ocrPreviewWrap.style.display = "none";
     odoWrap.style.display = "none";
     manualReading.value = "";
+    clearOcrWarning();
 
     try{
       let sx=0, sy=0, sw=rawImageEl.width, sh=rawImageEl.height;
@@ -1044,7 +1209,7 @@
         sw = Math.min(rawImageEl.width - sx, sw + padX * 2);
         sh = Math.min(rawImageEl.height - sy, sh + padY * 2);
       }
-      const targetW = Math.min(1000, Math.max(500, Math.round(sw * 2)));
+      const targetW = Math.min(1400, Math.max(600, Math.round(sw * 2.4)));
       const targetH = Math.round(targetW * (sh / sw));
       const ocrCanvas = drawToCanvas(rawImageEl, sx, sy, sw, sh, targetW, targetH);
 
@@ -1062,6 +1227,12 @@
       if(reading){
         manualReading.value = reading;
         renderOdometer(reading);
+        if(plotSelect.value){
+          await refreshConsumption(plotSelect.value, currentMeterType, reading);
+        }
+        if(lastOcrAgreement === false){
+          showOcrWarning("محرك الذكاء الاصطناعي والمحرك المحلي اختلفوا في القراءة - راجع الرقم على الصورة");
+        }
       } else {
         showToast("لم يتم التعرف على القراءة، من فضلك اكتبها يدويًا");
       }
@@ -1076,20 +1247,71 @@
   confirmCropBtn.addEventListener("click", ()=> finishCapture(true));
   skipCropBtn.addEventListener("click", ()=> finishCapture(false));
 
+  let consumptionCheckTimer = null;
+  function scheduleConsumptionCheck(){
+    clearTimeout(consumptionCheckTimer);
+    consumptionCheckTimer = setTimeout(()=>{
+      if(plotSelect.value && manualReading.value){
+        refreshConsumption(plotSelect.value, currentMeterType, manualReading.value);
+      } else {
+        hideConsumption();
+      }
+    }, 350);
+  }
+
   manualReading.addEventListener("input", ()=>{
     manualReading.value = manualReading.value.replace(/[^0-9]/g, "");
+    clearOcrWarning();
     if(manualReading.value) renderOdometer(manualReading.value);
+    scheduleConsumptionCheck();
     updateActionButtons();
   });
 
-  plotSelect.addEventListener("change", updateActionButtons);
+  plotSelect.addEventListener("change", ()=>{
+    clearOcrWarning();
+    if(plotSelect.value && manualReading.value){
+      refreshConsumption(plotSelect.value, currentMeterType, manualReading.value);
+    } else {
+      hideConsumption();
+    }
+    updateActionButtons();
+  });
+
+  let lastElecSubtype = "electricity"; // remembers عادي/ذكي toggle between visits
 
   meterTypeBtns.forEach(btn=>{
     btn.addEventListener("click", ()=>{
       meterTypeBtns.forEach(b=> b.classList.remove("active"));
       btn.classList.add("active");
-      currentMeterType = btn.dataset.type;
+      const baseType = btn.dataset.type;
+      currentMeterType = (baseType === "electricity") ? lastElecSubtype : baseType;
+      elecSubtypeRow.style.display = (baseType === "electricity") ? "flex" : "none";
+      if(baseType === "electricity"){
+        elecSubtypeBtns.forEach(sb=> sb.classList.toggle("active", sb.dataset.subtype === lastElecSubtype));
+      }
+      clearOcrWarning();
       if(manualReading.value) renderOdometer(manualReading.value);
+      if(plotSelect.value && manualReading.value){
+        refreshConsumption(plotSelect.value, currentMeterType, manualReading.value);
+      } else {
+        hideConsumption();
+      }
+    });
+  });
+
+  elecSubtypeBtns.forEach(btn=>{
+    btn.addEventListener("click", ()=>{
+      elecSubtypeBtns.forEach(b=> b.classList.remove("active"));
+      btn.classList.add("active");
+      lastElecSubtype = btn.dataset.subtype;
+      currentMeterType = lastElecSubtype;
+      clearOcrWarning();
+      if(manualReading.value) renderOdometer(manualReading.value);
+      if(plotSelect.value && manualReading.value){
+        refreshConsumption(plotSelect.value, currentMeterType, manualReading.value);
+      } else {
+        hideConsumption();
+      }
     });
   });
 
@@ -1325,12 +1547,20 @@
     filterAndRenderRecords();
   }
 
-  function filterAndRenderRecords(){
+  function getFilteredRecords(){
     const q = searchInput.value.trim();
     let filtered = q ? allRecords.filter(r=> r.plotNumber.includes(q)) : allRecords;
     if(activeTypeFilter !== "all"){
-      filtered = filtered.filter(r=> (r.meterType || "water") === activeTypeFilter);
+      // "electricity" groups both عادي and ذكي sub-types under one filter chip
+      filtered = activeTypeFilter === "electricity"
+        ? filtered.filter(r=> isElectricityType(r.meterType || "water"))
+        : filtered.filter(r=> (r.meterType || "water") === activeTypeFilter);
     }
+    return filtered;
+  }
+
+  function filterAndRenderRecords(){
+    const filtered = getFilteredRecords();
     if(filtered.length === 0){
       recordsList.innerHTML = `
         <div class="empty-state">
@@ -1365,12 +1595,62 @@
     });
   });
 
+  /* ===================== Excel export ===================== */
+  // Exports exactly what's on screen: the current search text + type chip
+  // are applied first, so "تصدير Excel" always matches the filtered list
+  // the person is looking at, not the full archive.
+  exportExcelBtn.addEventListener("click", ()=>{
+    const records = getFilteredRecords();
+    if(!records.length){
+      showToast("لا توجد قراءات لتصديرها");
+      return;
+    }
+    exportRecordsToExcel(records);
+  });
+
+  function exportRecordsToExcel(records){
+    // Walk oldest -> newest per plot/meter so "الاستهلاك" (usage) can be
+    // computed as the difference from that plot's previous reading -
+    // the same number a person would otherwise calculate by hand.
+    const sorted = [...records].sort((a,b)=> a.timestamp - b.timestamp);
+    const lastSeen = {};
+    const rows = sorted.map(r=>{
+      const key = r.plotNumber + "|" + (r.meterType || "water");
+      const prevVal = lastSeen[key];
+      const curVal = parseInt(r.reading, 10);
+      const usage = (prevVal !== undefined && !isNaN(curVal) && !isNaN(prevVal)) ? (curVal - prevVal) : "";
+      lastSeen[key] = curVal;
+      const d = new Date(r.timestamp);
+      return {
+        "رقم القطعة": r.plotNumber,
+        "نوع العداد": meterTypeLabel(r.meterType),
+        "القراءة": r.reading,
+        "الاستهلاك": usage,
+        "التاريخ": d.toLocaleDateString("en-GB"),
+        "الوقت": d.toLocaleTimeString("ar-EG", { hour:"2-digit", minute:"2-digit" })
+      };
+    }).reverse(); // newest first, matching the on-screen archive order
+
+    const headers = ["رقم القطعة","نوع العداد","القراءة","الاستهلاك","التاريخ","الوقت"];
+    const ws = XLSX.utils.json_to_sheet(rows, { header: headers });
+    ws["!cols"] = [{wch:18},{wch:12},{wch:12},{wch:12},{wch:13},{wch:10}];
+    ws["!views"] = [{ rightToLeft: true }];
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "قراءات العدادات");
+
+    const stamp = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(wb, `قراءات-عدادي-${stamp}.xlsx`);
+    showToast("تم تصدير الملف بنجاح");
+  }
+
   function openModal(id){
     const record = allRecords.find(r=> r.id === id);
     if(!record) return;
     activeModalRecord = record;
     modalImg.src = record.image || "";
-    const isElec = record.meterType === "electricity";
+    modalImg.style.display = record.image ? "block" : "none";
+    const isElec = isElectricityType(record.meterType);
     modalBody.innerHTML = `
       <div class="odo-unit">${meterTypeLabel(record.meterType)} — رقم القطعة</div>
       <div class="record-plot" style="text-align:center; font-size:17px; margin-bottom:10px;">${escapeHtml(record.plotNumber)}</div>
@@ -1396,6 +1676,66 @@
     }
   });
 
+  /* ===================== Monthly reminder (Notification API) ===================== */
+  // Note: without a service worker + push server, this can only nudge the
+  // person while عدادي is actually open in a tab - it can't wake a closed
+  // app. That's the honest ceiling for a single-file client-side PWA; it's
+  // still useful as a "remind me when I next open the app" check.
+  function updateReminderUI(enabled){
+    reminderToggleBtn.textContent = enabled ? "إيقاف التذكير الشهري" : "تفعيل التذكير الشهري";
+    reminderToggleBtn.classList.toggle("btn-ghost", enabled);
+    reminderToggleBtn.classList.toggle("btn-primary", !enabled);
+    reminderStatus.textContent = enabled
+      ? "التذكير مفعّل: هيوصلك إشعار لو فات شهر من غير قراءة جديدة، وقت ما تفتح التطبيق."
+      : "فعّل التذكير عشان تستلم إشعار لو فات شهر من غير قراءة جديدة (وقت ما تفتح التطبيق).";
+  }
+
+  async function maybeShowReminder(){
+    try{
+      const all = await getAllReadings();
+      if(!all.length) return; // nothing recorded yet, nothing to remind about
+      const daysSinceLatest = (Date.now() - all[0].timestamp) / 86400000;
+      if(daysSinceLatest < 30) return;
+      const lastShown = await getConfig("reminderLastShownAt", 0);
+      if(Date.now() - lastShown < 24 * 60 * 60 * 1000) return; // avoid repeating within a day
+      new Notification("تذكير من عدادي 🔔", {
+        body: "مر أكتر من شهر من آخر قراءة مسجلة. حان وقت تسجيل قراءة جديدة."
+      });
+      await setConfig("reminderLastShownAt", Date.now());
+    } catch(err){ /* Notification not available/blocked - skip silently */ }
+  }
+
+  async function initReminderCheck(){
+    const enabled = await getConfig("reminderEnabled", false);
+    updateReminderUI(enabled);
+    if(!enabled || !("Notification" in window) || Notification.permission !== "granted") return;
+    maybeShowReminder();
+    setInterval(maybeShowReminder, 6 * 60 * 60 * 1000); // re-check every 6h while the tab stays open
+  }
+
+  reminderToggleBtn.addEventListener("click", async ()=>{
+    const enabled = await getConfig("reminderEnabled", false);
+    if(!enabled){
+      if(!("Notification" in window)){
+        showToast("المتصفح ده مايدعمش الإشعارات");
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      if(perm !== "granted"){
+        showToast("لازم تسمح بالإشعارات من إعدادات المتصفح أولًا");
+        return;
+      }
+      await setConfig("reminderEnabled", true);
+      updateReminderUI(true);
+      showToast("تم تفعيل التذكير الشهري");
+      maybeShowReminder();
+    } else {
+      await setConfig("reminderEnabled", false);
+      updateReminderUI(false);
+      showToast("تم إيقاف التذكير الشهري");
+    }
+  });
+
   /* ===================== Init ===================== */
   async function init(){
     await openDB();
@@ -1407,6 +1747,7 @@
     renderPlotSelect();
     renderPlotListSettings();
     updateActionButtons();
+    initReminderCheck();
 
     const userName = await getConfig("userName", "");
     const userEmail = await getConfig("userEmail", "");
